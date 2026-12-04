@@ -103,11 +103,55 @@ export async function createTeam(input: unknown) {
 }
 
 export async function getLeaderboard() {
-  return [];
+  const totals = await Activity.aggregate<{ _id: mongoose.Types.ObjectId; totalPoints: number }>([
+    { $group: { _id: '$team', totalPoints: { $sum: '$points' } } },
+  ]);
+  const teamIds = totals.map((entry) => entry._id);
+  const teams = await Team.find({ _id: { $in: teamIds } }).lean();
+  const namesById = new Map(
+    teams.map((team) => [team._id.toString(), team.name]),
+  );
+
+  return totals
+    .map((entry) => ({
+      teamName: namesById.get(entry._id.toString()),
+      totalPoints: entry.totalPoints,
+    }))
+    .filter((entry): entry is { teamName: string; totalPoints: number } => Boolean(entry.teamName))
+    .sort((left, right) => right.totalPoints - left.totalPoints)
+    .map((entry, index) => ({ ...entry, rank: index + 1 }));
 }
 
-export async function suggestWorkouts(_userEmail: string) {
-  return Workout.find().limit(1).lean();
+export async function suggestWorkouts(userEmail: string) {
+  if (typeof userEmail !== 'string' || userEmail.trim().length === 0) {
+    throw Object.assign(new Error('User email is required'), { status: 400 });
+  }
+
+  const user = await User.findOne({ email: userEmail.trim() }).lean();
+  if (!user) {
+    throw Object.assign(new Error('User not found'), { status: 404 });
+  }
+
+  const recentActivity = await Activity.findOne({ user: user._id })
+    .sort({ occurredAt: -1 })
+    .lean();
+  const focus = recentActivity?.type === 'run'
+    ? 'endurance'
+    : recentActivity?.type
+      ? String(recentActivity.type)
+      : user.fitnessGoal;
+
+  const workout = await Workout.findOne({
+    focus: { $regex: `^${focus}$`, $options: 'i' },
+  }).lean();
+  if (!workout) {
+    throw Object.assign(new Error('No matching workout found'), { status: 404 });
+  }
+
+  const reason = recentActivity
+    ? `Based on your recent ${recentActivity.type} activity`
+    : `Based on your ${focus} fitness goal`;
+  return [{ ...workout, reason }];
 }
 
 export { User };
